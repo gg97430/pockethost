@@ -55,7 +55,11 @@ try:
     source = args.source / 'packages/pockethost/src/mothership-app'
     hooks = root / 'hooks'
     hooks.mkdir()
-    shutil.copy(args.bundle or source / 'pb_hooks/mothership.js', hooks / 'mothership.js')
+    bundle=(args.bundle or source / 'pb_hooks/mothership.js').read_text()
+    policy_file=root/'operator-overrides.json'
+    policy_file.write_text(json.dumps({'version':1,'applications':{}}))
+    assert '/etc/kolab/web-app-overrides.json' in bundle
+    (hooks/'mothership.js').write_text(bundle.replace('/etc/kolab/web-app-overrides.json',str(policy_file)))
     migrations = root / 'migrations'
     migrations.mkdir()
     for migration in (source / 'pb_migrations').glob('*.js'):
@@ -136,11 +140,22 @@ try:
     checks.append('auto_railpack_profile_text_commands_preview_warnings_and_capability')
     app=request('/api/collections/web_apps/records',su,{'name':'Runtime fixture','uid':actor['id'],'status':'stopped','config':{'repository':'owner/repo','branch':'main','rootDirectory':'.','healthPath':'/','generatedDomain':'web-runtime.example.invalid'}})
     ident=app['id'];runtime='/api/web-apps/'+ident+'/runtime/profile';storage='/api/web-apps/'+ident+'/storage'
+    policy_file.write_text(json.dumps({'version':1,'applications':{ident:{'maxCpuMillicores':6000}}}))
+    assert request(runtime,token)['capabilities']['maxCpuMillicores']==6000
+    assert request(auto,token)['capabilities']['maxCpuMillicores']==4000
+    six={**adaptive,'resources':{**adaptive['resources'],'cpuMillicores':6000}}
+    assert request(runtime+'/preview',token,{'profile':six})['resources']['cpuMillicores']==6000
+    assert request(runtime,token,{'profile':six},'PATCH')['profile']['resources']['cpuMillicores']==6000
+    request(auto,token,{'profile':six},'PATCH',400)
+    request(runtime,token,{'profile':{**six,'resources':{**six['resources'],'cpuMillicores':6001}}},'PATCH',400)
+    reset=request(runtime,token,{'profile':{'kind':'nextjs'}},'PATCH')
+    policy_file.write_text(json.dumps({'version':1,'applications':{}}))
+    checks.append('operator_policy_scopes_cpu_ceiling_to_the_selected_app')
     request(runtime,status=401);request(runtime,plain,status=404)
     for collection in ['web_runtime_profiles','web_storage_settings','web_storage_jobs']:request('/api/collections/'+collection+'/records',token,status=403)
     assert request(runtime,token)['profile']['kind']=='nextjs'
     image='ghcr.io/owner/site@sha256:'+'d'*64
-    saved=request(runtime,token,{'profile':{'kind':'image','image':image,'port':8080},'revision':'','registry':{'server':'ghcr.io','username':'fixture','password':'registry-private-value'}},'PATCH')
+    saved=request(runtime,token,{'profile':{'kind':'image','image':image,'port':8080},'revision':reset['revision'],'registry':{'server':'ghcr.io','username':'fixture','password':'registry-private-value'}},'PATCH')
     assert saved['registry']['hasPassword'] and 'registry-private-value'not in json.dumps(saved)
     with sqlite3.connect(data/'data.db')as db:
         cipher=db.execute('SELECT registryEncrypted FROM web_runtime_profiles WHERE appId=?',(ident,)).fetchone()[0]

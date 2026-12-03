@@ -205,6 +205,12 @@ routerAdd(
 )
 routerAdd(
   'GET',
+  '/api/web-apps/{id}/analytics',
+  (e) => require(`${__hooks}/mothership`).HandleWebPerformance(e),
+  $apis.requireAuth('users')
+)
+routerAdd(
+  'GET',
   '/api/web-apps/{id}/runtime',
   (e) => require(`${__hooks}/mothership`).HandleWebRuntime(e),
   $apis.requireAuth('users')

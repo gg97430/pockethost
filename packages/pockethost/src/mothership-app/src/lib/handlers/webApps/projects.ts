@@ -89,7 +89,7 @@ export const webEnvironmentResources = (app: core.Record, store: any = $app) => 
     storage = store.findRecordsByFilter('web_storage_settings', 'appId={:id}', '', 1, 0, { id: app.id })[0]
   } catch {}
   return {
-    profile: validateRuntimeProfile(runtime ? JSON.parse(runtime.getString('profile') || '{}') : {}),
+    profile: validateRuntimeProfile(runtime ? JSON.parse(runtime.getString('profile') || '{}') : {}, app.id),
     volumes: storage ? JSON.parse(storage.getString('volumes') || '[]') : [],
     revision: $security.sha256(
       JSON.stringify([

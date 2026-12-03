@@ -62,11 +62,11 @@ def text(value):
     return value
 
 
-def quotas(value=None, compose=False, adaptive=False):
+def quotas(value=None, compose=False, adaptive=False, app_limits=COMPOSE_LIMITS):
     value = value or {}
     if not isinstance(value, dict) or set(value) - {'cpuMillicores','memoryMiB','pids'}:
         raise RuntimeError('Quotas invalides.')
-    limits = COMPOSE_LIMITS if compose or adaptive else {'cpuMillicores':1000,'memoryMiB':1536,'pids':512}
+    limits = app_limits if compose or adaptive else {'cpuMillicores':1000,'memoryMiB':1536,'pids':512}
     return {'cpuMillicores':number(value.get('cpuMillicores',500),50,limits['cpuMillicores']),
             'memoryMiB':number(value.get('memoryMiB',768),64,limits['memoryMiB']),
             'pids':number(value.get('pids',256),16,limits['pids'])}
@@ -76,7 +76,9 @@ def dependency_names(value):
     return list(value) if isinstance(value, dict) else value
 
 
-def validate_profile(value=None):
+def validate_profile(value=None, app=None):
+    from web_app_operator_policy import operator_policy
+    limits = {**COMPOSE_LIMITS, 'cpuMillicores': operator_policy(app).get('maxCpuMillicores', COMPOSE_LIMITS['cpuMillicores'])}
     value = value or {}
     allowed = {'kind','port','dockerfile','image','command','entrypoint','registry','compose','resources','buildTarget','startCommand','buildCommand','pruneDependencies','allocation','priority','memoryRequestMiB'}
     if not isinstance(value, dict) or set(value) - allowed:
@@ -87,7 +89,7 @@ def validate_profile(value=None):
     if allocation not in ('adaptive','fixed') or priority not in ('low','normal','high'):raise RuntimeError('Politique d’allocation invalide.')
     result = {**value, 'allocation':allocation, 'priority':priority, 'kind': kind, 'port': None if kind == 'worker' else number(value.get('port',3000),1,65535),
         'command': command(value.get('command')), 'entrypoint': command(value.get('entrypoint')),
-        'resources': quotas(value.get('resources'),kind=='compose',allocation=='adaptive')}
+        'resources': quotas(value.get('resources'),kind=='compose',allocation=='adaptive',limits)}
     result['dockerfile'] = relative(value.get('dockerfile','Dockerfile'))
     image = value.get('image','')if kind in('image','worker')else''
     result['image']=image
@@ -112,7 +114,7 @@ def validate_profile(value=None):
             or any('\x00' in str(item) or '\n' in str(item) for item in registry.values())):
             raise RuntimeError('Identifiants de registre invalides.')
     if kind == 'compose':
-        result['compose'] = validate_compose(value.get('compose'), result['resources'])
+        result['compose'] = validate_compose(value.get('compose'), result['resources'], limits)
         # Report the actual aggregate, also for older profiles whose explicit
         # service quotas already exceeded the default top-level budget.
         result['resources'] = {key:sum(item['resources'][key]for item in result['compose']['services'].values())for key in COMPOSE_LIMITS}
@@ -122,7 +124,7 @@ def validate_profile(value=None):
     return result
 
 
-def validate_compose(value, resources):
+def validate_compose(value, resources, limits=COMPOSE_LIMITS):
     if not isinstance(value,dict) or set(value)-{'front','services'} or not isinstance(value.get('services'),dict) or not 1 <= len(value['services']) <= 4:
         raise RuntimeError('Compose exige un frontal et de un à quatre services.')
     front = value.get('front')
@@ -142,7 +144,7 @@ def validate_compose(value, resources):
         if isinstance(depends,dict):
             if any(not isinstance(condition,dict)or set(condition)!={'condition'}or condition['condition']not in('service_started','service_healthy')for condition in depends.values()):raise RuntimeError('Condition de dépendance Compose invalide.')
         quota = item.get('resources') or {'cpuMillicores':max(50,resources['cpuMillicores']//len(value['services'])), 'memoryMiB':max(64,resources['memoryMiB']//len(value['services'])), 'pids':max(16,resources['pids']//len(value['services']))}
-        quota = quotas(quota,compose=True)
+        quota = quotas(quota,compose=True,app_limits=limits)
         mounts = item.get('volumes',[])
         if not isinstance(mounts,list) or len(mounts)>4 or any(not isinstance(mount,str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,30}:/[A-Za-z0-9_./-]+(?::ro)?',mount) or '..' in mount.split(':')[1].split('/') for mount in mounts):
             raise RuntimeError('Compose accepte seulement les volumes nommés enregistrés ; aucun bind hôte.')
@@ -153,7 +155,7 @@ def validate_compose(value, resources):
             if not test or test[0]!='CMD' or len(test)<2: raise RuntimeError('Le contrôle exige un tableau CMD.')
             check={'Test':test,'Timeout':number(check.get('timeoutSeconds',5),1,10)*10**9,'Interval':number(check.get('intervalSeconds',10),5,60)*10**9,'Retries':number(check.get('retries',3),1,10),'StartPeriod':number(check.get('startPeriodSeconds',0),0,60)*10**9}
         services[name]={**item,'command':command(item.get('command')),'entrypoint':command(item.get('entrypoint')),'environment':env,'depends_on':depends,'volumes':mounts,'resources':quota,'port':number(item.get('port',3000),1,65535),'healthcheck':check}
-    for key, maximum in COMPOSE_LIMITS.items():
+    for key, maximum in limits.items():
         if sum(item['resources'][key] for item in services.values())>maximum: raise RuntimeError('La somme des quotas Compose dépasse celle du site.')
     ordered=[]
     while len(ordered)<len(services):
@@ -442,7 +444,7 @@ def exclude_vcs(context,dockerfile):
 class RuntimeEngine:
     def __init__(self, job, docker, request, root, socket_path):
         self.job,self.docker,self.request,self.root,self.socket=job,docker,request,pathlib.Path(root),socket_path
-        self.profile=validate_profile(job.snapshot.get('runtime'))
+        self.profile=validate_profile(job.snapshot.get('runtime'), getattr(job, 'app', None))
         self.created=[]; self.network='ph-web-net-'+job.app+'-'+job.id
 
     def wait_dependencies(self,item,started,deadline):
@@ -666,7 +668,7 @@ def public_build_arguments(environment):
 
 def build_environment(job,work):
     """Per-job Docker auth, with the existing isolated Buildx metadata retained."""
-    profile=validate_profile(job.snapshot.get('runtime'));registry=profile.get('registry')or{}
+    profile=validate_profile(job.snapshot.get('runtime'), getattr(job, 'app', None));registry=profile.get('registry')or{}
     environment=dict(os.environ)
     environment['BUILDX_CONFIG']=environment.get('BUILDX_CONFIG')or str(pathlib.Path(environment.get('DOCKER_CONFIG',str(pathlib.Path.home()/'.docker')))/'buildx')
     folder=pathlib.Path(work)/'docker-auth';folder.mkdir(mode=0o700,exist_ok=True);auths={}

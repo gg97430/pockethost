@@ -349,7 +349,7 @@ class Job:
 
  def build(self,context,work):
   from web_app_runtime import RuntimeEngine,validate_profile
-  profile=validate_profile(self.snapshot.get('runtime'))
+  profile=validate_profile(self.snapshot.get('runtime'), self.app)
   if profile['kind']!='nextjs':
    engine=RuntimeEngine(self,docker,docker_json,ROOT,SOCKET);engine.hmac_key=SECRET
    if profile['kind']=='compose':
@@ -428,7 +428,7 @@ class Job:
  def start(self,image):
   self.stage('start')
   from web_app_runtime import RuntimeEngine,validate_profile,loopback_port,resource_config,admission_memory,allocation_mode
-  profile=validate_profile(self.snapshot.get('runtime'))
+  profile=validate_profile(self.snapshot.get('runtime'), self.app)
   if profile['kind']!='nextjs':
    from web_app_project_limits import admit as admit_project
    quotas=[item['resources']for item in profile['compose']['services'].values()]if profile['kind']=='compose'else[profile['resources']]
@@ -710,7 +710,7 @@ class Job:
  def execute(self):
   action=self.value['action'];result={};candidate=''
   from web_app_runtime import validate_profile,RuntimeEngine
-  profile=validate_profile(self.snapshot.get('runtime'))
+  profile=validate_profile(self.snapshot.get('runtime'), self.app)
   if action=='preview-remove':
    proof=self.snapshot.get('preview')or{}
    if proof.get('appId')!=self.app or not proof.get('isPreview') or not re.fullmatch('[a-z0-9]{15}',proof.get('sourceAppId',''))or proof['sourceAppId']==self.app:raise RuntimeError('Suppression preview refusée : preuve de périmètre invalide.')
@@ -909,6 +909,9 @@ def main():
     if 'checks'not in background:
      from web_app_checks import start_check_runner
      background['checks']=start_check_runner(CONTROL,SECRET,ROOT)
+    if 'performance'not in background:
+     from web_app_analytics import start_monitor as start_performance_monitor
+     background['performance']=start_performance_monitor(ROOT,SOCKET,atomic)
     if 'runtime-logs'not in background:
      from web_app_observability import start_runtime_log_collector
      background['runtime-logs']=start_runtime_log_collector(CONTROL,SECRET,SOCKET,ROOT)

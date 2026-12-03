@@ -8,6 +8,14 @@ Default scope explicitly reaffirmed by user: unless they specify otherwise, plat
 
 Maintain **app3.monappli.re**, **app4.monappli.re** and **app5.monappli.re** together. Every shared platform feature, fix, controller/dashboard/runtime update and migration must be released and verified on all three in the same intervention. app1/app2 are retired for now: do not contact or modify them unless explicitly requested again. Keep each server's secrets, domains, accounts, databases, hosted apps, storage and resource settings separate. Business applications such as the CRM have their own releases; their contents are not fleet platform code. See `AGENTS.md`.
 
+## Applications web · Analytics et quotas CPU
+
+Les onglets **Déploiements** et **Analytics** affichent en tête les ressources en direct. Le worker rootless lit les compteurs Docker des services publiés environ toutes les dix secondes dans un thread indépendant des builds. Le tableau de bord lit le dernier relevé de l’application via `GET /api/web-apps/{id}/analytics?range=live`, protégé par `app.read`. L’API sélectionne uniquement les mesures autorisées dans le fichier local `WEB_APPS_ROOT/application-performance-live.json`.
+
+Pour les graphiques, les fenêtres `1h`, `24h` et `7d` utilisent une mesure par minute conservée sept jours dans `WEB_APPS_ROOT/application-performance.sqlite3`. Les débits et le CPU utilisent les différences entre compteurs sur la durée propre à chaque vue. 100 % du CPU représente un cœur. La première lecture après redémarrage du collecteur ou changement de conteneur initialise les compteurs.
+
+Le plafond CPU des profils adaptatifs et Compose est de 4 vCPU par défaut. Un opérateur peut définir `maxCpuMillicores` pour une application dans `/etc/kolab/web-app-overrides.json`. Le contrôleur et le worker valident la même limite.
+
 ## app5 — fresh server, 2026-11-01
 
 `ubuntu@217.182.134.72`, `app5.monappli.re`, Ubuntu 26.04.1 amd64, 12 logical CPUs, 31 GiB RAM, RAID `/dev/md3` ~1.8 TB. Release `/home/ubuntu/pockethost-releases/app5-20261101`, five-process foreground PM2 unit `kolab-app5-stack.service`; SFTP only on `ftp.app5.monappli.re:2222`, `PH_FTP_DISABLED=true`. Controller and dashboard bind loopback 8091/5174. SSH keys only, root login off, UFW allows 22/80/443/2222, fail2ban and unattended upgrades enabled. Rootful Docker publishes to loopback and has a persistent public-ingress guard. Rootless web UID1001 parent budget 9 CPU/16 GiB; builder 4 CPU/8 GiB, separate network, bridge-only BuildKit without insecure entitlements. Private BDD bridge and full resource collector enabled.

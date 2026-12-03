@@ -2,6 +2,7 @@ import { webRoleAllows } from '../../../../../common/webAccess'
 import { webImageDigestValid, webRegistryHostAllowed } from '../../../../../common/webRegistry'
 import { requireWebAppPermission } from './access'
 import { decryptWebValue, encryptWebValue, webAppsCapability, webInput, webJson } from './api'
+import { webOperatorPolicy } from './operatorPolicy'
 const COLLECTION = 'web_runtime_profiles'
 const kinds = ['nextjs', 'auto', 'dockerfile', 'image', 'compose', 'worker']
 const composeLimits = { cpuMillicores: 4000, memoryMiB: 8192, pids: 512 }
@@ -39,7 +40,7 @@ const text = (value: any) => {
     throw new BadRequestError('Commande de démarrage ou de construction invalide (une ligne, 1000 caractères maximum).')
   return value
 }
-const quota = (value: any = {}, compose = false, adaptive = false) => {
+const quota = (value: any = {}, compose = false, adaptive = false, limits = composeLimits) => {
   if (
     !value ||
     typeof value !== 'object' ||
@@ -48,12 +49,13 @@ const quota = (value: any = {}, compose = false, adaptive = false) => {
   )
     throw new BadRequestError('Quotas invalides.')
   return {
-    cpuMillicores: integer(value.cpuMillicores ?? 500, 50, compose || adaptive ? composeLimits.cpuMillicores : 1000),
+    cpuMillicores: integer(value.cpuMillicores ?? 500, 50, compose || adaptive ? limits.cpuMillicores : 1000),
     memoryMiB: integer(value.memoryMiB ?? 768, 64, compose || adaptive ? composeLimits.memoryMiB : 1536),
     pids: integer(value.pids ?? 256, 16, 512),
   }
 }
-export const validateRuntimeProfile = (input: any = {}) => {
+export const validateRuntimeProfile = (input: any = {}, appId?: string) => {
+  const limits = { ...composeLimits, cpuMillicores: webOperatorPolicy(appId).maxCpuMillicores }
   if (
     !input ||
     typeof input !== 'object' ||
@@ -95,7 +97,7 @@ export const validateRuntimeProfile = (input: any = {}) => {
     image: ['image', 'worker'].includes(kind) ? input.image || '' : '',
     command: command(input.command),
     entrypoint: command(input.entrypoint),
-    resources: quota(input.resources, kind === 'compose', allocation === 'adaptive'),
+    resources: quota(input.resources, kind === 'compose', allocation === 'adaptive', limits),
   }
   if ((kind === 'image' || kind === 'worker') && profile.image && !webImageDigestValid(profile.image))
     throw new BadRequestError('Image attendue avec @sha256 et un digest complet.')
@@ -214,7 +216,9 @@ export const validateRuntimeProfile = (input: any = {}) => {
           memoryMiB: Math.max(64, Math.floor(profile.resources.memoryMiB / count)),
           pids: Math.max(16, Math.floor(profile.resources.pids / count)),
         },
-        true
+        true,
+        false,
+        limits
       )
       let healthcheck: any
       if (item.healthcheck) {
@@ -248,7 +252,7 @@ export const validateRuntimeProfile = (input: any = {}) => {
         ...(healthcheck ? { healthcheck } : {}),
       }
     }
-    for (const [key, max] of Object.entries(composeLimits))
+    for (const [key, max] of Object.entries(limits))
       if (Object.values(services).reduce((n: number, row: any) => n + row.resources[key], 0) > max)
         throw new BadRequestError('La somme des quotas Compose dépasse celle du site.')
     const ordered: string[] = []
@@ -303,7 +307,8 @@ const view = (app: core.Record, canConfigure: boolean) => {
   const row = rowOf(app),
     registry =
       canConfigure && row?.getString('registryEncrypted') ? decryptWebValue(row.getString('registryEncrypted')) : {},
-    profile = runtimeProfile(app)
+    profile = runtimeProfile(app),
+    policy = webOperatorPolicy(app.id)
   return {
     profile,
     revision: row?.getString('revision') || '',
@@ -311,7 +316,7 @@ const view = (app: core.Record, canConfigure: boolean) => {
     capabilities: {
       kinds,
       maxServices: 4,
-      maxCpuMillicores: composeLimits.cpuMillicores,
+      maxCpuMillicores: policy.maxCpuMillicores,
       maxMemoryMiB: composeLimits.memoryMiB,
       maxPids: 512,
       hostBindings: false,
@@ -327,7 +332,7 @@ export const HandleWebRuntimeGet = (e: core.RequestEvent) => {
 export const HandleWebRuntimeUpdate = (e: core.RequestEvent) => {
   const app = requireWebAppPermission(e, 'app.configure').app!,
     input = webInput(e),
-    profile = validateRuntimeProfile(input.profile)
+    profile = validateRuntimeProfile(input.profile, app.id)
   $app.runInTransaction((tx) => {
     let row = rowOf(app, tx)
     if (input.revision !== undefined && input.revision !== (row?.getString('revision') || ''))
@@ -380,7 +385,7 @@ export const applyWebRuntimePublishedImage = (
   const profile = JSON.parse(row.getString('profile') || '{}')
   if (!['image', 'worker'].includes(profile.kind)) return false
   profile.image = image
-  row.set('profile', validateRuntimeProfile(profile))
+  row.set('profile', validateRuntimeProfile(profile, app.id))
   row.set('revision', $security.randomString(24))
   store.save(row)
   return true
@@ -389,7 +394,7 @@ export const applyWebRuntimePublishedImage = (
 export const HandleWebRuntimePreview = (e: core.RequestEvent) => {
   const app = requireWebAppPermission(e, 'app.configure').app!,
     input = webInput(e),
-    profile = validateRuntimeProfile(input.profile),
+    profile = validateRuntimeProfile(input.profile, app.id),
     before = runtimeProfile(app)
   let volumes: any[] = []
   try {
@@ -448,7 +453,7 @@ export const restoreWebRuntimeBackup = (app: core.Record, value: any, store: any
   const input = { ...(value || { kind: 'nextjs' }) },
     registry = input.registry
   delete input.registry
-  const profile = validateRuntimeProfile(input)
+  const profile = validateRuntimeProfile(input, app.id)
   let row = rowOf(app, store)
   if (!row) {
     row = new Record(store.findCollectionByNameOrId(COLLECTION))

@@ -450,7 +450,7 @@ const promotionPlan = (source: core.Record, target: core.Record, store: any) => 
       ? result.image
       : ''
   const { registry: _registry, ...publicSourceRuntime } = snapshot.runtime || {},
-    sourceRuntime = validateRuntimeProfile(publicSourceRuntime),
+    sourceRuntime = validateRuntimeProfile(publicSourceRuntime, source.id),
     targetResources = webEnvironmentResources(target, store)
   const reusableRuntime =
     sourceRuntime.kind !== 'compose' &&

@@ -4882,6 +4882,41 @@ const webImageDigestValid = (value) => {
 };
 
 //#endregion
+//#region src/lib/handlers/webApps/operatorPolicy.ts
+/** Host-local operator file. Requests and deployment snapshots cannot set it. */
+const webOperatorPolicy = (appId) => {
+	const fallback = {
+		maxCpuMillicores: 4e3,
+		maxVolumeMiB: 2048,
+		maxTotalMiB: 4096,
+		unboundedMemory: false,
+		unboundedStorage: []
+	};
+	if (!appId || !/^[a-z0-9]{15}$/.test(appId)) return fallback;
+	try {
+		const raw = toString($os.readFile("/etc/kolab/web-app-overrides.json"));
+		if (raw.length > 65536) return fallback;
+		const data = JSON.parse(raw);
+		if (data.version !== 1) return fallback;
+		const item = data.applications?.[appId];
+		if (!item || typeof item !== "object" || Array.isArray(item)) return fallback;
+		const maxVolumeMiB = item.maxVolumeMiB ?? 2048, maxTotalMiB = item.maxTotalMiB ?? 4096;
+		const unboundedMemory = item.unboundedMemory ?? false, unboundedStorage = item.unboundedStorage ?? [];
+		if (!Number.isInteger(maxVolumeMiB) || maxVolumeMiB < 2048 || maxVolumeMiB > 1048576 || !Number.isInteger(maxTotalMiB) || maxTotalMiB < maxVolumeMiB || maxTotalMiB > 4194304 || typeof unboundedMemory !== "boolean" || !Array.isArray(unboundedStorage) || unboundedStorage.length > 4 || unboundedStorage.some((name) => typeof name !== "string" || !/^[a-z][a-z0-9-]{0,30}$/.test(name))) return fallback;
+		const cpu = item.maxCpuMillicores;
+		return {
+			maxCpuMillicores: Number.isInteger(cpu) && cpu >= 4e3 && cpu <= 32e3 ? cpu : fallback.maxCpuMillicores,
+			maxVolumeMiB,
+			maxTotalMiB,
+			unboundedMemory,
+			unboundedStorage
+		};
+	} catch {
+		return fallback;
+	}
+};
+
+//#endregion
 //#region src/lib/handlers/webApps/runtimes.ts
 const COLLECTION$7 = "web_runtime_profiles";
 const kinds = [
@@ -4916,19 +4951,23 @@ const text$3 = (value) => {
 	if (typeof value !== "string" || value.length > 1e3 || /[\0\r\n]/.test(value)) throw new BadRequestError("Commande de démarrage ou de construction invalide (une ligne, 1000 caractères maximum).");
 	return value;
 };
-const quota = (value = {}, compose = false, adaptive = false) => {
+const quota = (value = {}, compose = false, adaptive = false, limits = composeLimits) => {
 	if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some((k) => ![
 		"cpuMillicores",
 		"memoryMiB",
 		"pids"
 	].includes(k))) throw new BadRequestError("Quotas invalides.");
 	return {
-		cpuMillicores: integer(value.cpuMillicores ?? 500, 50, compose || adaptive ? composeLimits.cpuMillicores : 1e3),
+		cpuMillicores: integer(value.cpuMillicores ?? 500, 50, compose || adaptive ? limits.cpuMillicores : 1e3),
 		memoryMiB: integer(value.memoryMiB ?? 768, 64, compose || adaptive ? composeLimits.memoryMiB : 1536),
 		pids: integer(value.pids ?? 256, 16, 512)
 	};
 };
-const validateRuntimeProfile = (input = {}) => {
+const validateRuntimeProfile = (input = {}, appId) => {
+	const limits = {
+		...composeLimits,
+		cpuMillicores: webOperatorPolicy(appId).maxCpuMillicores
+	};
 	if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some((k) => ![
 		"kind",
 		"port",
@@ -4963,7 +5002,7 @@ const validateRuntimeProfile = (input = {}) => {
 		image: ["image", "worker"].includes(kind) ? input.image || "" : "",
 		command: command$2(input.command),
 		entrypoint: command$2(input.entrypoint),
-		resources: quota(input.resources, kind === "compose", allocation === "adaptive")
+		resources: quota(input.resources, kind === "compose", allocation === "adaptive", limits)
 	};
 	if ((kind === "image" || kind === "worker") && profile.image && !webImageDigestValid(profile.image)) throw new BadRequestError("Image attendue avec @sha256 et un digest complet.");
 	if (kind === "image" && !profile.image) throw new BadRequestError("Image immuable requise.");
@@ -5012,7 +5051,7 @@ const validateRuntimeProfile = (input = {}) => {
 				cpuMillicores: Math.max(50, Math.floor(profile.resources.cpuMillicores / count)),
 				memoryMiB: Math.max(64, Math.floor(profile.resources.memoryMiB / count)),
 				pids: Math.max(16, Math.floor(profile.resources.pids / count))
-			}, true);
+			}, true, false, limits);
 			let healthcheck;
 			if (item.healthcheck) {
 				const check = item.healthcheck, test = command$2(check.test);
@@ -5043,7 +5082,7 @@ const validateRuntimeProfile = (input = {}) => {
 				...healthcheck ? { healthcheck } : {}
 			};
 		}
-		for (const [key, max] of Object.entries(composeLimits)) if (Object.values(services).reduce((n, row) => n + row.resources[key], 0) > max) throw new BadRequestError("La somme des quotas Compose dépasse celle du site.");
+		for (const [key, max] of Object.entries(limits)) if (Object.values(services).reduce((n, row) => n + row.resources[key], 0) > max) throw new BadRequestError("La somme des quotas Compose dépasse celle du site.");
 		const ordered = [];
 		while (ordered.length < count) {
 			const ready = Object.keys(services).filter((key) => !ordered.includes(key) && (Array.isArray(services[key].depends_on) ? services[key].depends_on : Object.keys(services[key].depends_on)).every((dep) => ordered.includes(dep)));
@@ -5074,9 +5113,9 @@ const runtimeWorkerSnapshot = (app, store = $app) => {
 };
 /** Serveur et compte du registre : app.configure seulement (mêmes champs vides pour les autres rôles). */
 const view$2 = (app, canConfigure) => {
-	const row = rowOf(app), registry = canConfigure && row?.getString("registryEncrypted") ? decryptWebValue(row.getString("registryEncrypted")) : {};
+	const row = rowOf(app), registry = canConfigure && row?.getString("registryEncrypted") ? decryptWebValue(row.getString("registryEncrypted")) : {}, profile = runtimeProfile(app), policy = webOperatorPolicy(app.id);
 	return {
-		profile: runtimeProfile(app),
+		profile,
 		revision: row?.getString("revision") || "",
 		registry: {
 			server: registry.server || "",
@@ -5086,7 +5125,7 @@ const view$2 = (app, canConfigure) => {
 		capabilities: {
 			kinds,
 			maxServices: 4,
-			maxCpuMillicores: composeLimits.cpuMillicores,
+			maxCpuMillicores: policy.maxCpuMillicores,
 			maxMemoryMiB: composeLimits.memoryMiB,
 			maxPids: 512,
 			hostBindings: false,
@@ -5100,7 +5139,7 @@ const HandleWebRuntimeGet = (e) => {
 	return webJson(e, view$2(app, webRoleAllows(role, "app.configure")));
 };
 const HandleWebRuntimeUpdate = (e) => {
-	const app = requireWebAppPermission(e, "app.configure").app, input = webInput(e), profile = validateRuntimeProfile(input.profile);
+	const app = requireWebAppPermission(e, "app.configure").app, input = webInput(e), profile = validateRuntimeProfile(input.profile, app.id);
 	$app.runInTransaction((tx) => {
 		let row = rowOf(app, tx);
 		if (input.revision !== void 0 && input.revision !== (row?.getString("revision") || "")) throw new BadRequestError("Le profil a changé. Rechargez la page.");
@@ -5137,13 +5176,13 @@ const applyWebRuntimePublishedImage = (app, image, store = $app, expectedRevisio
 	const profile = JSON.parse(row.getString("profile") || "{}");
 	if (!["image", "worker"].includes(profile.kind)) return false;
 	profile.image = image;
-	row.set("profile", validateRuntimeProfile(profile));
+	row.set("profile", validateRuntimeProfile(profile, app.id));
 	row.set("revision", $security.randomString(24));
 	store.save(row);
 	return true;
 };
 const HandleWebRuntimePreview = (e) => {
-	const app = requireWebAppPermission(e, "app.configure").app, profile = validateRuntimeProfile(webInput(e).profile), before = runtimeProfile(app);
+	const app = requireWebAppPermission(e, "app.configure").app, profile = validateRuntimeProfile(webInput(e).profile, app.id), before = runtimeProfile(app);
 	let volumes = [];
 	try {
 		const row = $app.findRecordsByFilter("web_storage_settings", "appId={:id}", "", 1, 0, { id: app.id })[0];
@@ -5184,7 +5223,7 @@ const HandleWebRuntimePreview = (e) => {
 const restoreWebRuntimeBackup = (app, value, store = $app) => {
 	const input = { ...value || { kind: "nextjs" } }, registry = input.registry;
 	delete input.registry;
-	const profile = validateRuntimeProfile(input);
+	const profile = validateRuntimeProfile(input, app.id);
 	let row = rowOf(app, store);
 	if (!row) {
 		row = new Record(store.findCollectionByNameOrId(COLLECTION$7));
@@ -5270,7 +5309,7 @@ const webEnvironmentResources = (app, store = $app) => {
 		storage = store.findRecordsByFilter("web_storage_settings", "appId={:id}", "", 1, 0, { id: app.id })[0];
 	} catch {}
 	return {
-		profile: validateRuntimeProfile(runtime ? JSON.parse(runtime.getString("profile") || "{}") : {}),
+		profile: validateRuntimeProfile(runtime ? JSON.parse(runtime.getString("profile") || "{}") : {}, app.id),
 		volumes: storage ? JSON.parse(storage.getString("volumes") || "[]") : [],
 		revision: $security.sha256(JSON.stringify([
 			runtime?.getString("profile") || "",
@@ -8715,7 +8754,7 @@ const promotionPlan = (source, target, store) => {
 	if (published.getString("status") !== "ready" || published.getString("appId") !== source.id || !/^[a-f0-9]{40}$/.test(published.getString("commit")) || !snapshot?.env || !snapshot?.config) throw new BadRequestError("Publiez une version valide de l’environnement source avant de la promouvoir.");
 	assertWebDeploymentInScope(source, published, store);
 	const image = /^sha256:[a-f0-9]{64}$/.test(result.imageId || "") ? result.imageId : /^sha256:[a-f0-9]{64}$/.test(result.image || "") ? result.image : "";
-	const { registry: _registry, ...publicSourceRuntime } = snapshot.runtime || {}, sourceRuntime = validateRuntimeProfile(publicSourceRuntime), targetResources = webEnvironmentResources(target, store);
+	const { registry: _registry, ...publicSourceRuntime } = snapshot.runtime || {}, sourceRuntime = validateRuntimeProfile(publicSourceRuntime, source.id), targetResources = webEnvironmentResources(target, store);
 	const reusableRuntime = sourceRuntime.kind !== "compose" && targetResources.profile.kind !== "compose" && canonical$1(sourceRuntime) === canonical$1(targetResources.profile) && canonical$1(snapshot.storage || []) === canonical$1(targetResources.volumes);
 	return {
 		sourceDeploymentId: published.id,
@@ -12159,6 +12198,45 @@ const HandleWebDeploymentRetry = (e) => {
 		tx.save(row);
 	});
 	return webJson(e, { deployment: serializeWebDeployment(row) }, 202);
+};
+const HandleWebPerformance = (e) => {
+	const app = requireWebAppPermission(e, "app.read").app;
+	const range = e.request.url.query().get("range") || "7d";
+	if (range === "live") {
+		const now = Math.floor(Date.now() / 1e3);
+		let snapshot;
+		try {
+			snapshot = JSON.parse(toString($os.readFile(`${webRoot()}/application-performance-live.json`)));
+		} catch {}
+		const row = snapshot?.apps?.[app.id];
+		if (!row || !Number.isSafeInteger(snapshot.at) || snapshot.at <= 0 || snapshot.at > now) return webJson(e, {
+			now,
+			latest: null
+		});
+		const metric = (key) => Number.isFinite(row[key]) && row[key] >= 0 ? row[key] : null;
+		return webJson(e, {
+			now,
+			latest: {
+				at: snapshot.at,
+				cpu: metric("cpu"),
+				ram: metric("ram"),
+				rx: metric("rx"),
+				tx: metric("tx"),
+				pids: metric("pids")
+			}
+		});
+	}
+	if (![
+		"1h",
+		"24h",
+		"7d"
+	].includes(range)) throw new BadRequestError("Période invalide.");
+	try {
+		const raw = $os.cmd("python3", "/opt/pockethost-web/web_app_analytics.py", webRoot(), app.id, range).output();
+		return webJson(e, JSON.parse(toString(raw)));
+	} catch {
+		throw new ApiError(503, "Historique de performance momentanément indisponible.");
+	}
 };
 const HandleWebRuntime = (e) => {
 	const app = requireWebAppPermission(e, "app.read").app;
@@ -27735,7 +27813,7 @@ const HandleProjectMigrationOperator = (e) => {
 				front: input.compose.front,
 				services: input.compose.services
 			};
-			const runtime = validateRuntimeProfile(input), config = {
+			const runtime = validateRuntimeProfile(input, mapped.targetId), config = {
 				...original.configuration.config,
 				repository: "",
 				repositoryId: 0,
@@ -28337,6 +28415,7 @@ exports.HandleWebNotificationReport = HandleWebNotificationReport;
 exports.HandleWebNotificationTest = HandleWebNotificationTest;
 exports.HandleWebNotificationsGet = HandleWebNotificationsGet;
 exports.HandleWebNotificationsPut = HandleWebNotificationsPut;
+exports.HandleWebPerformance = HandleWebPerformance;
 exports.HandleWebPlatformNotificationHistory = HandleWebPlatformNotificationHistory;
 exports.HandleWebPlatformNotificationTest = HandleWebPlatformNotificationTest;
 exports.HandleWebPlatformNotificationsGet = HandleWebPlatformNotificationsGet;

@@ -7,7 +7,10 @@
   let toggle: HTMLButtonElement
   const groups = [
     { title: 'Publication', ids: ['deployments', 'environments', 'domains', 'ci', 'webhooks'] },
-    { title: 'Exploitation', ids: ['runtime-logs', 'health', 'notifications', 'tasks', 'backups', 'terminal'] },
+    {
+      title: 'Exploitation',
+      ids: ['analytics', 'runtime-logs', 'health', 'notifications', 'tasks', 'backups', 'terminal'],
+    },
     { title: 'Configuration', ids: ['runtime-profile', 'storage', 'environment', 'members', 'settings', 'delete'] },
   ]
   const choose = async (id: string) => {

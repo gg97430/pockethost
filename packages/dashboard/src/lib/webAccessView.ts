@@ -92,6 +92,7 @@ export const WEB_APP_TABS: { id: string; label: string; permission: WebPermissio
   { id: 'domains', label: 'Domaines', permission: 'app.read' },
   { id: 'environment', label: 'Variables', permission: 'variables.read' },
   { id: 'terminal', label: 'Terminal', permission: 'terminal.open' },
+  { id: 'analytics', label: 'Analytics', permission: 'app.read' },
   { id: 'health', label: 'Santé', permission: 'app.read' },
   { id: 'tasks', label: 'Tâches planifiées', permission: 'app.read' },
   { id: 'backups', label: 'Sauvegardes', permission: 'app.read' },

@@ -788,6 +788,40 @@ export const HandleWebDeploymentRetry = (e: core.RequestEvent) => {
   })
   return webJson(e, { deployment: serializeWebDeployment(row!) }, 202)
 }
+export const HandleWebPerformance = (e: core.RequestEvent) => {
+  const app = requireWebAppPermission(e, 'app.read').app!
+  const range = e.request!.url!.query().get('range') || '7d'
+  if (range === 'live') {
+    const now = Math.floor(Date.now() / 1000)
+    let snapshot
+    try {
+      snapshot = JSON.parse(toString($os.readFile(`${webRoot()}/application-performance-live.json`)))
+    } catch {}
+    const row = snapshot?.apps?.[app.id]
+    if (!row || !Number.isSafeInteger(snapshot.at) || snapshot.at <= 0 || snapshot.at > now)
+      return webJson(e, { now, latest: null })
+    const metric = (key: string) => (Number.isFinite(row[key]) && row[key] >= 0 ? row[key] : null)
+    return webJson(e, {
+      now,
+      latest: {
+        at: snapshot.at,
+        cpu: metric('cpu'),
+        ram: metric('ram'),
+        rx: metric('rx'),
+        tx: metric('tx'),
+        pids: metric('pids'),
+      },
+    })
+  }
+  if (!['1h', '24h', '7d'].includes(range)) throw new BadRequestError('Période invalide.')
+  try {
+    const raw = $os.cmd('python3', '/opt/pockethost-web/web_app_analytics.py', webRoot(), app.id, range).output()
+    return webJson(e, JSON.parse(toString(raw)))
+  } catch {
+    throw new ApiError(503, 'Historique de performance momentanément indisponible.')
+  }
+}
+
 export const HandleWebRuntime = (e: core.RequestEvent) => {
   const app = requireWebAppPermission(e, 'app.read').app!
   let value: any

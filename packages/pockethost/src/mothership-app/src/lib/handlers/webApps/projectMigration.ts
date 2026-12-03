@@ -699,7 +699,7 @@ export const HandleProjectMigrationOperator = (e: core.RequestEvent) => {
       const input = { ...(original.configuration.runtime || { kind: 'nextjs' }) }
       delete input.registry
       if (input.compose) input.compose = { front: input.compose.front, services: input.compose.services }
-      const runtime = validateRuntimeProfile(input),
+      const runtime = validateRuntimeProfile(input, mapped.targetId),
         config = {
           ...original.configuration.config,
           repository: '',

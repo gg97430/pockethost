@@ -407,7 +407,7 @@ class WorkerTests(unittest.TestCase):
   with mock.patch.object(w,'resources'),mock.patch.object(w,'SECRET','s'*32),mock.patch.object(job,'reusable_image',return_value=ident),mock.patch.object(job,'fetch_source',side_effect=AssertionError('fetch')),mock.patch.object(job,'build',side_effect=AssertionError('build')),\
    mock.patch.object(job,'start',side_effect=lambda image:started.append(image) or {'image':'ph-web/x','imageId':ident,'container':'c','target':'http://127.0.0.1:1','serverDirectory':'.'}),mock.patch.object(job,'health'),mock.patch.object(job,'stage',side_effect=stage),\
    mock.patch.object(job,'cache_assets'),mock.patch.object(job,'checkpoint'),mock.patch.object(job,'routes'),mock.patch.object(job,'remember_image') as remember,mock.patch.object(w,'api',return_value={'desiredCommit':self.value['commit']}),mock.patch.object(job,'heartbeat'),\
-   mock.patch.dict(sys.modules,{'web_app_runtime':types.SimpleNamespace(validate_profile=lambda value:{'kind':'nextjs','resources':{}},RuntimeEngine=None,ResourcePressure=ResourcePressure)}):
+   mock.patch.dict(sys.modules,{'web_app_runtime':types.SimpleNamespace(validate_profile=lambda value,app:{'kind':'nextjs','resources':{}},RuntimeEngine=None,ResourcePressure=ResourcePressure)}):
    job.execute()
   self.assertEqual(started,[ident]);self.assertEqual(stages[:2],['build','publish']);self.assertNotIn('fetch',stages);remember.assert_called_once()
   self.assertIn('Image réutilisée',job.logpath.read_text())
@@ -416,7 +416,7 @@ class WorkerTests(unittest.TestCase):
   with mock.patch.object(w,'resources'),mock.patch.object(w,'SECRET','s'*32),mock.patch.object(job,'reusable_image',side_effect=AssertionError('reuse')),mock.patch.object(job,'fetch_source',return_value=self.root),mock.patch.object(job,'build',side_effect=lambda context,work:built.append(1) or 'ph-web/x:y'),\
    mock.patch.object(job,'start',return_value={'image':'ph-web/x','imageId':'sha256:'+'e'*64,'container':'c','target':'http://127.0.0.1:1','serverDirectory':'.'}),mock.patch.object(job,'health'),mock.patch.object(job,'stage',return_value={'desiredCommit':self.value['commit']}),\
    mock.patch.object(job,'cache_assets'),mock.patch.object(job,'checkpoint'),mock.patch.object(job,'routes'),mock.patch.object(job,'remember_image') as remember,mock.patch.object(w,'api',return_value={'desiredCommit':self.value['commit']}),mock.patch.object(job,'heartbeat'),\
-   mock.patch.dict(sys.modules,{'web_app_runtime':types.SimpleNamespace(validate_profile=lambda value:{'kind':'nextjs','resources':{}},RuntimeEngine=None,ResourcePressure=ResourcePressure)}):
+   mock.patch.dict(sys.modules,{'web_app_runtime':types.SimpleNamespace(validate_profile=lambda value,app:{'kind':'nextjs','resources':{}},RuntimeEngine=None,ResourcePressure=ResourcePressure)}):
    job.execute()
   self.assertEqual(built,[1]);remember.assert_called_once();self.assertIn('Reconstruction complète demandée',job.logpath.read_text())
  def test_failed_health_keeps_masked_site_logs_in_deployment_log(self):

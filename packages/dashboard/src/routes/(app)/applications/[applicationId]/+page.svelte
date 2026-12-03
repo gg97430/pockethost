@@ -7,6 +7,8 @@
   import WebAppStatus from '$components/webApps/WebAppStatus.svelte'
   import WebAppEnvironment from '$components/webApps/WebAppEnvironment.svelte'
   import WebAppTerminal from '$components/webApps/WebAppTerminal.svelte'
+  import WebAppLiveMetrics from '$components/webApps/WebAppLiveMetrics.svelte'
+  import WebAppAnalytics from '$components/webApps/WebAppAnalytics.svelte'
   import WebAppHealth from '$components/webApps/WebAppHealth.svelte'
   import WebAppChecks from '$components/webApps/WebAppChecks.svelte'
   import WebAppScheduledTasks from '$components/webApps/WebAppScheduledTasks.svelte'
@@ -784,6 +786,12 @@
         ><button class="web-button" onclick={() => (confirmation = null)} disabled={!!mutation}>Annuler</button>
       </div>
     </div>{/if}
+  {#if !app.deletion && can['app.read'] && (tab === 'deployments' || tab === 'analytics')}
+    {#key app.id}<WebAppLiveMetrics
+        appId={app.id}
+        onhistory={tab === 'analytics' ? undefined : () => setTab('analytics')}
+      />{/key}
+  {/if}
   <div class="web-application-layout">
     <WebAppNavigation items={tabs} selected={tab} onselect={setTab} />
     <div class="web-main">
@@ -1096,6 +1104,8 @@
           {#key app.id}<WebAppCi appId={app.id} />{/key}
         {:else if tab === 'notifications'}
           {#key app.id}<WebAppNotifications appId={app.id} capabilities={can} onopentab={setTab} />{/key}
+        {:else if tab === 'analytics'}
+          {#key app.id}<WebAppAnalytics appId={app.id} />{/key}
         {:else if tab === 'health'}
           {#key app.id}<WebAppHealth appId={app.id} capabilities={can} />{/key}
           {#key app.id}<WebAppChecks appId={app.id} environment={app.env} capabilities={can} />{/key}

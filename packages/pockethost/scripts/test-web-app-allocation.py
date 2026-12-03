@@ -36,6 +36,17 @@ class AllocationTests(unittest.TestCase):
         self.containers = [{'HostConfig':{'Memory':4096*MIB, 'MemoryReservation':256*MIB, 'NanoCpus':4000000000}} for _ in range(4)]
         self.docker = Mock(side_effect=lambda args:'a b c d' if args[0]=='ps' else json.dumps(self.containers))
 
+    def test_cpu_exception_is_scoped_and_enforced_by_engine(self):
+        from unittest.mock import patch
+        app = 'a' * 15
+        source = {'kind':'auto','resources':{'cpuMillicores':6000}}
+        with patch('web_app_operator_policy.operator_policy', side_effect=lambda ident: {'maxCpuMillicores':6000} if ident == app else {}):
+            profile = r.validate_profile(source, app)
+            self.assertEqual(r.resource_config(profile, profile['resources'], 'web')['NanoCpus'], 6000000000)
+            for ident in [None, 'b' * 15]:
+                with self.assertRaises(RuntimeError): r.validate_profile(source, ident)
+            with self.assertRaises(RuntimeError): r.validate_profile({'resources':{'cpuMillicores':6001}},app)
+
     def test_idle_sites_do_not_reserve_their_full_cpu_and_ram_peaks(self):
         value = r.admit(self.docker, build=True)
         self.assertEqual(value['reservedBytes'], 16384*MIB)

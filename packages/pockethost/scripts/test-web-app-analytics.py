@@ -22,6 +22,22 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(len(m.history(root, app, '1h', now)['points']), 2)
             self.assertFalse(m.history(root, 'c' * 15, '24h', now)['points'])
 
+    def test_overview_adds_simultaneous_readings_before_calculating_peaks(self):
+        apps = ['a' * 15, 'b' * 15, 'c' * 15]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            with contextlib.closing(m.open_store(root)) as db:
+                m.append(db, [(apps[0], 95, 10, 0, 7, 1), (apps[1], 5, 15, 2, 0, 1),
+                              (apps[2], 800, 700, 500, 300, 10)], 3600)
+                m.append(db, [(apps[0], 0, 20, None, 2, 1), (apps[1], 90, 20, 4, 2, 2)], 3660)
+            result = m.overview(root, apps[:2], '24h', 3700)
+            point, = result['points']
+            self.assertEqual((point['cpuPeak'], point['cpu'], point['ramPeak']), (100, 95, 40))
+            self.assertEqual((point['rx'], point['minApps']), (2, 2))
+            self.assertEqual({row['id'] for row in result['apps']}, set(apps[:2]))
+            self.assertFalse(m.overview(root, [], '24h', 3700)['points'])
+            self.assertFalse(m.overview(root, apps, '1h', 9999)['apps'])
+
     def test_reset_gap_and_network_rates(self):
         first = {'time': 100, 'ram': 11, 'pids': 2, 'cpu': 5, 'network': {'eth0': (20, 40)}}
         second = {**first, 'time': 160, 'cpu': 60000000005, 'network': {'eth0': (80, 160)}}

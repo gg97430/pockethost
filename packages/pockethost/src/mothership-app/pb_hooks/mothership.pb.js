@@ -507,6 +507,7 @@ routerAdd("GET", "/api/web-apps/github/connect/status", (e) => require(`${__hook
 cronAdd("web-github-connect-cleanup", "43 * * * *", () => require(`${__hooks}/mothership`).HandleWebGithubConnectMaintenance());
 routerAdd("POST", "/api/web-apps/{id}/deployments/{deploymentId}/cancel", (e) => require(`${__hooks}/mothership`).HandleWebDeploymentCancel(e), $apis.requireAuth("users"));
 routerAdd("POST", "/api/web-apps/{id}/deployments/{deploymentId}/retry", (e) => require(`${__hooks}/mothership`).HandleWebDeploymentRetry(e), $apis.requireAuth("users"));
+routerAdd("GET", "/api/web-projects/analytics", (e) => require(`${__hooks}/mothership`).HandleWebHostingAnalytics(e), $apis.requireAuth("users"));
 routerAdd("GET", "/api/web-apps/{id}/analytics", (e) => require(`${__hooks}/mothership`).HandleWebPerformance(e), $apis.requireAuth("users"));
 routerAdd("GET", "/api/web-apps/{id}/runtime", (e) => require(`${__hooks}/mothership`).HandleWebRuntime(e), $apis.requireAuth("users"));
 routerAdd("GET", "/api/web-apps/{id}/webhooks", (e) => require(`${__hooks}/mothership`).HandleWebWebhookDeliveries(e), $apis.requireAuth("users"));

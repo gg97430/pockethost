@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 
 ROUTES = r'''
+routerAdd('GET','/api/web-projects/analytics',e=>require(`${__hooks}/mothership`).HandleWebHostingAnalytics(e),$apis.requireAuth('users'))
 routerAdd('GET','/api/web-apps/{id}/analytics',e=>require(`${__hooks}/mothership`).HandleWebPerformance(e),$apis.requireAuth('users'))
 routerAdd('POST','/api/account/totp/setup',e=>require(`${__hooks}/mothership`).HandleDashboardTotpSetup(e),$apis.requireAuth('users'))
 routerAdd('POST','/api/account/totp/confirm',e=>require(`${__hooks}/mothership`).HandleDashboardTotpConfirm(e),$apis.requireAuth('users'))
@@ -85,14 +86,20 @@ def main():
                 except OSError: time.sleep(.1)
             assert 'NoNewPrivs:\t1' in pathlib.Path('/proc/' + str(process.pid) + '/status').read_text()
             su = req('/api/collections/_superusers/auth-with-password', body={'identity': 'su@example.invalid', 'password': password})['token']
-            _, admin = user('admin', True); owner_id, owner = user('owner'); _, outsider = user('outsider'); viewer_id, viewer = user('viewer')
+            _, admin = user('admin', True); owner_id, owner = user('owner'); outsider_id, outsider = user('outsider'); viewer_id, viewer = user('viewer')
             app, project = fixture(owner_id)
             analytics = '/api/web-apps/' + app + '/analytics'
+            overview = '/api/web-projects/analytics'
+            req(overview, status=401)
             for token in [admin, owner]:
                 denied = req(analytics, token, status=403)
                 assert denied['data']['totpEnrollmentRequired']['code'] == 'totp_enrollment_required'
-            owner, outsider, viewer = [enroll(token) for token in [owner, outsider, viewer]]
+                assert req(overview, token, status=403)['data']['totpEnrollmentRequired']['code'] == 'totp_enrollment_required'
+            admin, owner, outsider, viewer = [enroll(token) for token in [admin, owner, outsider, viewer]]
             create('web_project_members', {'project': project, 'user': viewer_id, 'role': 'viewer'})
+            req(overview + '?range=1y', viewer, status=400)
+            assert req(overview, outsider)['totalApps'] == 0
+            other, _ = fixture(outsider_id)
             req(analytics, status=401)
             req(analytics, outsider, status=(403, 404))
             req(analytics + '?range=1y', owner, status=400)
@@ -114,12 +121,16 @@ def main():
             db = sqlite3.connect(web / 'application-performance.sqlite3')
             with db:
                 db.execute('CREATE TABLE samples(app TEXT,t INTEGER,cpu REAL,ram INTEGER,rx REAL,tx REAL,pids INTEGER)')
-                db.executemany('INSERT INTO samples VALUES(?,?,?,?,?,?,?)', [(app, int(time.time()), 8, 24, 10, 0, 2), ('z' * 15, int(time.time()), 777, 999, 999, 999, 99)])
+                db.executemany('INSERT INTO samples VALUES(?,?,?,?,?,?,?)', [(app, stamp, 8, 24, 10, 0, 2), (other, stamp, 777, 999, 999, 999, 99)])
             db.close()
             (web / 'application-performance.sqlite3').chmod(0o644)
             points = req(analytics + '?range=1h', viewer)['points']
             assert len(points) == 1 and points[0]['cpuPeak'] == 8 and points[0]['tx'] == 0
-            print(json.dumps({'nativeAnalyticsApi': True, 'scopedLiveReadings': True, 'scopedHistory': True}))
+            for token, expected, cpu in [(owner, {app}, 8), (viewer, {app}, 8), (outsider, {other}, 777), (admin, {app, other}, 785)]:
+                result = req(overview + '?range=1h', token)
+                assert {row['id'] for row in result['apps']} == expected and result['totalApps'] == len(expected)
+                assert result['points'][0]['cpuPeak'] == cpu
+            print(json.dumps({'nativeAnalyticsApi': True, 'scopedLiveReadings': True, 'scopedHistory': True, 'scopedOverview': True}))
         finally:
             process.terminate()
             try: process.wait(timeout=10)

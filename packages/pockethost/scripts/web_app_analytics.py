@@ -169,6 +169,39 @@ def history(root, app, period, now):
         db.close()
 
 
+def overview(root, apps, period, now):
+    if period not in RANGES or len(apps) > 4096 or not all(ID.fullmatch(app) for app in apps):
+        raise ValueError('Invalid hosting overview scope')
+    duration, width = RANGES[period]
+    start = now - duration
+    result = {'start': start, 'end': now, 'interval': width, 'retentionDays': 7, 'points': [], 'apps': []}
+    path = root / STORE
+    if not apps or not path.exists():
+        return result
+
+    # Every published app sampled in one collector pass shares a timestamp. Sum
+    # those simultaneous readings before calculating averages or peaks per bin.
+    scope = 'app IN (SELECT value FROM json_each(?))'
+    totals = ', '.join(f'CASE WHEN COUNT({k}) = COUNT(*) THEN SUM({k}) END AS {k}' for k in COLUMNS)
+    ids = json.dumps(apps)
+    with contextlib.closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute('BEGIN')
+        rows = db.execute(f"""WITH totals AS (
+                SELECT t, {totals}, COUNT(*) AS contributors FROM samples
+                WHERE {scope} AND t BETWEEN ? AND ? GROUP BY t
+            ) SELECT MAX(t) AS at, AVG(cpu) AS cpu, MAX(cpu) AS cpuPeak,
+                AVG(ram) AS ram, MAX(ram) AS ramPeak, AVG(rx) AS rx, AVG(tx) AS tx, MAX(pids) AS pids,
+                MIN(contributors) AS minApps, MAX(contributors) AS maxApps
+            FROM totals GROUP BY t / ? ORDER BY t / ?""", (ids, start, now, width, width))
+        result['points'] = [dict(row) for row in rows]
+        if result['points']:
+            last = result['points'][-1]['at']
+            rows = db.execute(f'SELECT app AS id, cpu, ram FROM samples WHERE t = ? AND {scope}', (last, ids))
+            result['apps'] = [dict(row) for row in rows]
+    return result
+
+
 def start_monitor(root, socket, atomic):
     from web_app_tasks import DockerTasks
 
@@ -210,4 +243,7 @@ def start_monitor(root, socket, atomic):
 
 
 if __name__ == '__main__':
-    print(json.dumps(history(pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], int(time.time()))))
+    root, scope, period = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+    now = int(time.time())
+    result = overview(root, json.loads(sys.argv[4]), period, now) if scope == 'overview' else history(root, scope, period, now)
+    print(json.dumps(result))

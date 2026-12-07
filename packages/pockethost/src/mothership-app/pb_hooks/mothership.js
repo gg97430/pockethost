@@ -26351,6 +26351,37 @@ const appsWithPendingDeployments = (ids) => {
 	}
 	return pending;
 };
+const HandleWebHostingAnalytics = (e) => {
+	const user = requireWebUser(e);
+	const range = e.request.url.query().get("range") || "24h";
+	if (![
+		"1h",
+		"24h",
+		"7d"
+	].includes(range)) throw new BadRequestError("Période invalide.");
+	e.response.header().set("Cache-Control", "no-store");
+	const scope = isWebPlatformAdmin(user) ? {
+		filter: "",
+		params: {}
+	} : webAppAccessQuery(user);
+	const apps = $app.findRecordsByFilter("web_apps", scope.filter, "id", 4097, 0, scope.params);
+	if (apps.length > 4096) throw new ApiError(503, "Le nombre d’hébergements dépasse la capacité de cette vue.");
+	const names = new Map(apps.map((app) => [app.id, app.getString("name")]));
+	try {
+		const raw = $os.cmd("python3", "/opt/pockethost-web/web_app_analytics.py", webRoot(), "overview", range, JSON.stringify([...names.keys()])).output();
+		const result = JSON.parse(toString(raw));
+		result.apps = result.apps.map((app) => ({
+			...app,
+			name: names.get(app.id)
+		}));
+		return webJson(e, {
+			...result,
+			totalApps: names.size
+		});
+	} catch {
+		throw new ApiError(503, "Les statistiques des hébergements sont momentanément indisponibles.");
+	}
+};
 /** GET /api/web-projects/groups — projets accessibles et leurs sites ; superAdmin : tout, plus « Sans projet ». */
 const HandleWebProjectGroups = (e) => {
 	const user = requireWebUser(e), platform = isWebPlatformAdmin(user), q = webProjectAccessQuery(user, "id"), rows = $app.findRecordsByFilter("web_projects", q.filter, "name", LIMITS.projects + 1, 0, q.params);
@@ -28407,6 +28438,7 @@ exports.HandleWebHealthHistory = HandleWebHealthHistory;
 exports.HandleWebHealthMaintenance = HandleWebHealthMaintenance;
 exports.HandleWebHealthReport = HandleWebHealthReport;
 exports.HandleWebHealthUpdate = HandleWebHealthUpdate;
+exports.HandleWebHostingAnalytics = HandleWebHostingAnalytics;
 exports.HandleWebMaintenance = HandleWebMaintenance;
 exports.HandleWebNotificationClaim = HandleWebNotificationClaim;
 exports.HandleWebNotificationEmail = HandleWebNotificationEmail;

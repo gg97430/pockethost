@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { goto } from '$app/navigation'
+  import WebHostingAnalytics from '$components/webApps/WebHostingAnalytics.svelte'
   import WebHostingSummary from '$components/webApps/WebHostingSummary.svelte'
   import WebAppEnvironment from '$components/webApps/WebAppEnvironment.svelte'
   import WebGitSource from '$components/webApps/WebGitSource.svelte'
@@ -34,6 +35,14 @@
 
   /** GET /api/web-projects/groups : projets de l'utilisateur, leurs sites et « Sans projet » (superAdmin). */
   let groups: WebGroupedApps | null = null
+  $: statsScope = groups
+    ? [
+        ...groups.groups.flatMap((group) => group.apps.map((app) => app.id)),
+        ...(groups.unassigned?.apps.map((app) => app.id) || []),
+      ]
+        .sort()
+        .join(',')
+    : ''
   let capabilities: WebCapabilities | null = null
   let repositories: WebRepository[] = []
   let branches: { name: string }[] = []
@@ -302,6 +311,9 @@
     </div>{/if}
 </header>
 {#if enabled && (groups || loading)}<WebHostingSummary {groups} loading={!groups && loading} />{/if}
+{#if enabled && groups && $userStore}
+  {#key $userStore.id + statsScope}<WebHostingAnalytics />{/key}
+{/if}
 {#if error}<div class="web-alert web-alert--error" role="alert">{error}</div>{/if}
 {#if !enabled}<div class="web-alert" role="status">L’hébergement web n’est pas activé sur ce serveur.</div>{/if}
 {#if capabilities?.error}<div class="web-alert" role="status">{capabilities.error}</div>{/if}
